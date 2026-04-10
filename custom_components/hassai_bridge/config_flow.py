@@ -129,6 +129,9 @@ class HASSAIBridgeOptionsFlow(OptionsFlow):
                         step_id="init",
                         data_schema=self._build_options_schema(),
                         errors={CONF_FUNCTIONS: "invalid_yaml"},
+                        description_placeholders={
+                            "url": self.config_entry.data.get(CONF_BASE_URL, ""),
+                        },
                     )
 
             return self.async_create_entry(title="", data=user_input)
@@ -136,6 +139,9 @@ class HASSAIBridgeOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="init",
             data_schema=self._build_options_schema(),
+            description_placeholders={
+                "url": self.config_entry.data.get(CONF_BASE_URL, ""),
+            },
         )
 
     def _build_options_schema(self) -> vol.Schema:
@@ -148,14 +154,6 @@ class HASSAIBridgeOptionsFlow(OptionsFlow):
                     CONF_PROMPT,
                     default=options.get(CONF_PROMPT, DEFAULT_PROMPT),
                 ): TextSelector(TextSelectorConfig(multiline=True, type=TextSelectorType.TEXT)),
-                vol.Optional(
-                    CONF_MAX_TOKENS,
-                    default=options.get(CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS),
-                ): int,
-                vol.Optional(
-                    CONF_TEMPERATURE,
-                    default=options.get(CONF_TEMPERATURE, DEFAULT_TEMPERATURE),
-                ): vol.All(vol.Coerce(float), vol.Range(min=0, max=2)),
                 vol.Optional(
                     CONF_MAX_FUNCTION_CALLS_PER_CONVERSATION,
                     default=options.get(
