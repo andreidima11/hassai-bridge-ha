@@ -17,6 +17,8 @@ from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import entity_registry as er, intent, template
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.httpx_client import get_async_client
+from homeassistant.helpers.device_registry import DeviceEntryType
+from homeassistant.helpers.entity import DeviceInfo
 
 from .const import (
     CONF_API_KEY,
@@ -55,7 +57,7 @@ class HASSAIBridgeAgent(ConversationEntity):
     """HASSAI Bridge conversation agent."""
 
     _attr_has_entity_name = True
-    _attr_name = None
+    _attr_name = "Conversation"
     _attr_supported_features = conversation.ConversationEntityFeature.CONTROL
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -65,6 +67,12 @@ class HASSAIBridgeAgent(ConversationEntity):
         self._history: dict[str, list[dict[str, Any]]] = {}
 
         self._attr_unique_id = entry.entry_id
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title,
+            manufacturer="HASSAI",
+            entry_type=DeviceEntryType.SERVICE,
+        )
 
     @property
     def supported_languages(self) -> list[str] | Literal["*"]:
