@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any, Literal
 
 import yaml
@@ -14,7 +15,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, TemplateError
-from homeassistant.helpers import entity_registry as er, intent, template
+from homeassistant.helpers import area_registry as ar, entity_registry as er, intent, template
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.device_registry import DeviceEntryType
@@ -42,6 +43,10 @@ _LOGGER = logging.getLogger(__name__)
 
 # Maximum number of back-and-forth messages to keep per conversation
 MAX_HISTORY_MESSAGES = 20
+# Expire conversations after 1 hour of inactivity
+CONVERSATION_EXPIRY_SECONDS = 3600
+# Max number of tracked conversations before cleanup
+MAX_CONVERSATIONS = 100
 
 
 async def async_setup_entry(
@@ -59,12 +64,14 @@ class HASSAIBridgeAgent(ConversationEntity):
     _attr_has_entity_name = True
     _attr_name = "Conversation"
     _attr_supported_features = conversation.ConversationEntityFeature.CONTROL
+    _attr_should_poll = True
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         """Initialize the agent."""
         self.hass = hass
         self.entry = entry
         self._history: dict[str, list[dict[str, Any]]] = {}
+        self._history_timestamps: dict[str, float] = {}
 
         self._attr_unique_id = entry.entry_id
         self._attr_device_info = DeviceInfo(
@@ -110,6 +117,27 @@ class HASSAIBridgeAgent(ConversationEntity):
     def _prompt_template(self) -> str:
         return self.entry.options.get(CONF_PROMPT, DEFAULT_PROMPT)
 
+    async def async_update(self) -> None:
+        """Poll the bridge to update availability."""
+        try:
+            client = get_async_client(self.hass)
+            headers: dict[str, str] = {}
+            if self._api_key:
+                headers["Authorization"] = f"Bearer {self._api_key}"
+            response = await client.get(
+                f"{self._base_url}/v1/models",
+                headers=headers,
+                timeout=10.0,
+            )
+            self._attr_available = response.status_code < 400
+        except Exception:
+            self._attr_available = False
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Clean up when entity is removed."""
+        self._history.clear()
+        self._history_timestamps.clear()
+
     @property
     def _functions(self) -> list[dict]:
         raw = self.entry.options.get(CONF_FUNCTIONS)
@@ -148,6 +176,10 @@ class HASSAIBridgeAgent(ConversationEntity):
         # Get or create conversation history
         if conversation_id not in self._history:
             self._history[conversation_id] = []
+        self._history_timestamps[conversation_id] = time.monotonic()
+
+        # Cleanup stale conversations
+        self._cleanup_stale_conversations()
 
         messages = [{"role": "system", "content": system_prompt}]
         messages.extend(self._history[conversation_id])
@@ -195,6 +227,26 @@ class HASSAIBridgeAgent(ConversationEntity):
         return ConversationResult(
             response=intent_response, conversation_id=conversation_id
         )
+
+    def _cleanup_stale_conversations(self) -> None:
+        """Remove expired conversations to prevent memory leaks."""
+        now = time.monotonic()
+        expired = [
+            cid for cid, ts in self._history_timestamps.items()
+            if now - ts > CONVERSATION_EXPIRY_SECONDS
+        ]
+        for cid in expired:
+            self._history.pop(cid, None)
+            self._history_timestamps.pop(cid, None)
+
+        # If still too many, remove oldest
+        if len(self._history) > MAX_CONVERSATIONS:
+            sorted_convs = sorted(
+                self._history_timestamps.items(), key=lambda x: x[1]
+            )
+            for cid, _ in sorted_convs[: len(self._history) - MAX_CONVERSATIONS]:
+                self._history.pop(cid, None)
+                self._history_timestamps.pop(cid, None)
 
     async def _run_tool_loop(
         self,
@@ -401,8 +453,9 @@ class HASSAIBridgeAgent(ConversationEntity):
         return results
 
     def _get_exposed_entities(self) -> list[dict[str, Any]]:
-        """Get the list of exposed entities with their state."""
+        """Get the list of exposed entities with their state and area."""
         entity_reg = er.async_get(self.hass)
+        area_reg = ar.async_get(self.hass)
         entities = []
 
         for state in self.hass.states.async_all():
@@ -411,14 +464,29 @@ class HASSAIBridgeAgent(ConversationEntity):
 
             entry = entity_reg.async_get(state.entity_id)
             aliases: list[str] = []
-            if entry and entry.aliases:
-                aliases = list(entry.aliases)
+            area_name = ""
+            if entry:
+                if entry.aliases:
+                    aliases = list(entry.aliases)
+                # Resolve area: entity area > device area
+                area_id = entry.area_id
+                if not area_id and entry.device_id:
+                    from homeassistant.helpers import device_registry as dr
+                    device_reg = dr.async_get(self.hass)
+                    device = device_reg.async_get(entry.device_id)
+                    if device:
+                        area_id = device.area_id
+                if area_id:
+                    area_entry = area_reg.async_get_area(area_id)
+                    if area_entry:
+                        area_name = area_entry.name
 
             entities.append(
                 {
                     "entity_id": state.entity_id,
                     "name": state.name,
                     "state": state.state,
+                    "area": area_name,
                     "aliases": aliases,
                 }
             )

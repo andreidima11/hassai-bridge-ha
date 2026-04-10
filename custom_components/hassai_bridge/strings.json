@@ -30,6 +30,9 @@
           "functions": "Functions (YAML)"
         }
       }
+    },
+    "error": {
+      "invalid_yaml": "Invalid YAML syntax. Please check your functions configuration."
     }
   }
 }

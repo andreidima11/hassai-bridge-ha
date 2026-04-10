@@ -23,9 +23,9 @@ DEFAULT_PROMPT = """Current Time: {{now()}}
 
 Available Devices:
 ```csv
-entity_id,name,state,aliases
+entity_id,name,state,area,aliases
 {% for entity in exposed_entities -%}
-{{ entity.entity_id }},{{ entity.name }},{{ entity.state }},{{entity.aliases | join('/')}}
+{{ entity.entity_id }},{{ entity.name }},{{ entity.state }},{{ entity.area }},{{entity.aliases | join('/')}}
 {% endfor -%}
 ```
 
