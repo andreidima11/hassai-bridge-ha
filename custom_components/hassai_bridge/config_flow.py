@@ -11,6 +11,11 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, OptionsFlow
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.httpx_client import get_async_client
+from homeassistant.helpers.selector import (
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
 from .const import (
     CONF_API_KEY,
@@ -142,11 +147,7 @@ class HASSAIBridgeOptionsFlow(OptionsFlow):
                 vol.Optional(
                     CONF_PROMPT,
                     default=options.get(CONF_PROMPT, DEFAULT_PROMPT),
-                ): str,
-                vol.Optional(
-                    CONF_CHAT_MODEL,
-                    default=options.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL),
-                ): str,
+                ): TextSelector(TextSelectorConfig(multiline=True, type=TextSelectorType.TEXT)),
                 vol.Optional(
                     CONF_MAX_TOKENS,
                     default=options.get(CONF_MAX_TOKENS, DEFAULT_MAX_TOKENS),
@@ -168,6 +169,6 @@ class HASSAIBridgeOptionsFlow(OptionsFlow):
                         CONF_FUNCTIONS,
                         yaml.dump(DEFAULT_CONF_FUNCTIONS, default_flow_style=False),
                     ),
-                ): str,
+                ): TextSelector(TextSelectorConfig(multiline=True, type=TextSelectorType.TEXT)),
             }
         )
