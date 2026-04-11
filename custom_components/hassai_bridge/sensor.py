@@ -105,9 +105,10 @@ class HASSAIDataCoordinator:
                 timeout=10.0,
             )
             if resp.status_code < 400:
-                users = resp.json()
-                if users:
-                    user_id = users[0] if isinstance(users[0], str) else users[0].get("user_id", "")
+                data = resp.json()
+                user_list = data.get("users", data) if isinstance(data, dict) else data
+                if user_list and isinstance(user_list, list):
+                    user_id = user_list[0] if isinstance(user_list[0], str) else user_list[0].get("user_id", "")
                     if user_id:
                         resp2 = await client.get(
                             f"{self.base_url}/api/memory/stats/{user_id}",
