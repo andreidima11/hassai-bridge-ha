@@ -289,17 +289,36 @@ class HASSAIBridgeAgent(ConversationEntity):
             contents: list[
                 conversation.AssistantContent | conversation.ToolResultContent
             ] = []
-            async for c in chat_log.async_add_delta_content_stream(
-                self.entity_id, delta_gen
-            ):
-                contents.append(c)
+            try:
+                async for c in chat_log.async_add_delta_content_stream(
+                    self.entity_id, delta_gen
+                ):
+                    contents.append(c)
+            except Exception:
+                _LOGGER.exception("Error during streaming delta processing")
+
+            _LOGGER.debug(
+                "Streaming iteration %d: received %d content objects",
+                iteration,
+                len(contents),
+            )
 
             # Extract content and tool calls from the streamed response
             pending_tool_calls: list[llm.ToolInput] = []
             for c in contents:
                 if isinstance(c, conversation.AssistantContent):
+                    _LOGGER.debug(
+                        "AssistantContent: content=%r, thinking_content=%r, tool_calls=%s",
+                        c.content[:80] if c.content else None,
+                        c.thinking_content[:80] if c.thinking_content else None,
+                        bool(c.tool_calls),
+                    )
                     if c.content:
                         content = c.content
+                    elif not content and c.thinking_content:
+                        # Fallback: some models put the response
+                        # in thinking_content with no separate content
+                        content = c.thinking_content
                     if c.tool_calls:
                         pending_tool_calls.extend(c.tool_calls)
 
@@ -377,6 +396,8 @@ class HASSAIBridgeAgent(ConversationEntity):
         """Parse SSE from hassai-bridge and yield HA ChatLog deltas."""
         tool_calls_acc: dict[int, dict[str, Any]] = {}
         started = False
+        content_count = 0
+        reasoning_count = 0
 
         async for line in self._raw_sse_stream(messages, tools, tool_choice):
             if not line.startswith("data: "):
@@ -404,9 +425,11 @@ class HASSAIBridgeAgent(ConversationEntity):
                 started = True
 
             if content_text:
+                content_count += 1
                 yield {"content": content_text}
 
             if reasoning_text:
+                reasoning_count += 1
                 yield {"thinking_content": reasoning_text}
 
             # Tool calls arrive incrementally — accumulate them
@@ -428,6 +451,14 @@ class HASSAIBridgeAgent(ConversationEntity):
                         if func.get("name"):
                             tc["name"] = func["name"]
                         tc["arguments"] += func.get("arguments", "")
+
+        _LOGGER.debug(
+            "SSE stream finished: started=%s, content_chunks=%d, reasoning_chunks=%d, tool_calls=%d",
+            started,
+            content_count,
+            reasoning_count,
+            len(tool_calls_acc),
+        )
 
         # Yield accumulated tool calls at end of stream
         if tool_calls_acc:
@@ -475,6 +506,14 @@ class HASSAIBridgeAgent(ConversationEntity):
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice
 
+        _LOGGER.debug(
+            "Streaming POST to %s/v1/chat/completions (model=%s, %d messages, tools=%s)",
+            self._base_url,
+            self._model,
+            len(messages),
+            bool(tools),
+        )
+
         try:
             async with client.stream(
                 "POST",
@@ -483,6 +522,7 @@ class HASSAIBridgeAgent(ConversationEntity):
                 headers=headers,
                 timeout=120.0,
             ) as response:
+                _LOGGER.debug("Streaming response status: %d", response.status_code)
                 if response.status_code == 401:
                     raise HomeAssistantError(
                         "Invalid API key for HASSAI Bridge"
