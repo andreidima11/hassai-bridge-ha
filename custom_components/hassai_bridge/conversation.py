@@ -303,7 +303,7 @@ class HASSAIBridgeAgent(ConversationEntity):
         tools: list[dict] | None,
         tool_choice: str = "auto",
     ) -> dict[str, Any]:
-        """Call the HASSAI Bridge /v1/chat/completions endpoint."""
+        """Call the HASSAI Bridge /v1/chat/completions endpoint via SSE stream."""
         client = get_async_client(self.hass)
 
         headers: dict[str, str] = {"Content-Type": "application/json"}
@@ -314,7 +314,7 @@ class HASSAIBridgeAgent(ConversationEntity):
             "messages": messages,
             "max_tokens": self._max_tokens,
             "temperature": self._temperature,
-            "stream": False,
+            "stream": True,
         }
 
         if self._model and self._model != "default":
@@ -325,35 +325,93 @@ class HASSAIBridgeAgent(ConversationEntity):
             payload["tool_choice"] = tool_choice
 
         try:
-            response = await client.post(
+            content = ""
+            tool_calls_acc: dict[int, dict[str, Any]] = {}
+
+            async with client.stream(
+                "POST",
                 f"{self._base_url}/v1/chat/completions",
                 json=payload,
                 headers=headers,
                 timeout=120.0,
-            )
+            ) as response:
+                if response.status_code == 401:
+                    raise HomeAssistantError(
+                        "Invalid API key for HASSAI Bridge"
+                    )
+                if response.status_code >= 400:
+                    error_text = ""
+                    async for chunk in response.aiter_text():
+                        error_text += chunk
+                        if len(error_text) > 500:
+                            break
+                    _LOGGER.error(
+                        "HASSAI Bridge returned %s: %s",
+                        response.status_code,
+                        error_text[:500],
+                    )
+                    raise HomeAssistantError(
+                        f"HASSAI Bridge error (HTTP {response.status_code})"
+                    )
+
+                async for line in response.aiter_lines():
+                    line = line.strip()
+                    if not line.startswith("data: "):
+                        continue
+                    data_str = line[6:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        data = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+
+                    choice = data.get("choices", [{}])[0]
+                    delta = choice.get("delta", {})
+
+                    if delta.get("content"):
+                        content += delta["content"]
+
+                    if tc_deltas := delta.get("tool_calls"):
+                        for tc_delta in tc_deltas:
+                            idx = tc_delta.get("index", 0)
+                            if idx not in tool_calls_acc:
+                                tool_calls_acc[idx] = {
+                                    "id": tc_delta.get("id", ""),
+                                    "type": "function",
+                                    "function": {
+                                        "name": tc_delta.get("function", {}).get("name", ""),
+                                        "arguments": "",
+                                    },
+                                }
+                            tc = tool_calls_acc[idx]
+                            if tc_delta.get("id"):
+                                tc["id"] = tc_delta["id"]
+                            if func := tc_delta.get("function"):
+                                if func.get("name"):
+                                    tc["function"]["name"] = func["name"]
+                                tc["function"]["arguments"] += func.get("arguments", "")
+
+            # Build OpenAI-compatible response
+            message: dict[str, Any] = {
+                "role": "assistant",
+                "content": content or None,
+            }
+            if tool_calls_acc:
+                message["tool_calls"] = [
+                    tool_calls_acc[idx] for idx in sorted(tool_calls_acc)
+                ]
+
+            return {
+                "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+            }
+
+        except HomeAssistantError:
+            raise
         except Exception as err:
             _LOGGER.error("Error calling HASSAI Bridge: %s", err)
             raise HomeAssistantError(
                 f"Error communicating with HASSAI Bridge: {err}"
-            ) from err
-
-        if response.status_code == 401:
-            raise HomeAssistantError("Invalid API key for HASSAI Bridge")
-        if response.status_code >= 400:
-            _LOGGER.error(
-                "HASSAI Bridge returned %s: %s",
-                response.status_code,
-                response.text[:500],
-            )
-            raise HomeAssistantError(
-                f"HASSAI Bridge error (HTTP {response.status_code})"
-            )
-
-        try:
-            return response.json()
-        except Exception as err:
-            raise HomeAssistantError(
-                f"Invalid response from HASSAI Bridge: {err}"
             ) from err
 
     async def _execute_tool_call(
