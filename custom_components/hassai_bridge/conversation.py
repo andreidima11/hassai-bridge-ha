@@ -15,8 +15,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, TemplateError
-from homeassistant.helpers import area_registry as ar, entity_registry as er, intent, llm, template
-from homeassistant.helpers.chat_session import async_get_chat_session
+from homeassistant.helpers import area_registry as ar, entity_registry as er, intent, template
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.device_registry import DeviceEntryType
@@ -66,7 +65,6 @@ class HASSAIBridgeAgent(ConversationEntity):
     _attr_name = "Conversation"
     _attr_supported_features = conversation.ConversationEntityFeature.CONTROL
     _attr_should_poll = True
-    _attr_supports_streaming = True
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         """Initialize the agent."""
@@ -155,24 +153,8 @@ class HASSAIBridgeAgent(ConversationEntity):
     async def async_process(
         self, user_input: ConversationInput
     ) -> ConversationResult:
-        """Process a sentence with streaming support."""
-        with (
-            async_get_chat_session(
-                self.hass, user_input.conversation_id
-            ) as session,
-            conversation.async_get_chat_log(
-                self.hass, session, user_input
-            ) as chat_log,
-        ):
-            return await self._async_handle_message(user_input, chat_log)
-
-    async def _async_handle_message(
-        self,
-        user_input: ConversationInput,
-        chat_log: conversation.ChatLog,
-    ) -> ConversationResult:
-        """Handle a conversation message with streaming."""
-        conversation_id = chat_log.conversation_id
+        """Process a sentence."""
+        conversation_id = user_input.conversation_id or conversation.async_create_conversation_id()
 
         # Get exposed entities
         exposed_entities = self._get_exposed_entities()
@@ -199,9 +181,7 @@ class HASSAIBridgeAgent(ConversationEntity):
         # Cleanup stale conversations
         self._cleanup_stale_conversations()
 
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": system_prompt}
-        ]
+        messages = [{"role": "system", "content": system_prompt}]
         messages.extend(self._history[conversation_id])
         messages.append({"role": "user", "content": user_input.text})
 
@@ -213,10 +193,10 @@ class HASSAIBridgeAgent(ConversationEntity):
             else None
         )
 
-        # Streaming tool loop
+        # LLM call loop with tool execution
         try:
-            response_content = await self._run_streaming_tool_loop(
-                messages, tools, functions, exposed_entities, chat_log
+            response_content = await self._run_tool_loop(
+                messages, tools, functions, exposed_entities
             )
         except HomeAssistantError as err:
             intent_response = intent.IntentResponse(language=user_input.language)
@@ -268,112 +248,42 @@ class HASSAIBridgeAgent(ConversationEntity):
                 self._history.pop(cid, None)
                 self._history_timestamps.pop(cid, None)
 
-    async def _run_streaming_tool_loop(
+    async def _run_tool_loop(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict] | None,
         functions: list[dict],
         exposed_entities: list[dict],
-        chat_log: conversation.ChatLog,
     ) -> str:
-        """Run the LLM call loop with SSE streaming."""
+        """Run the LLM call loop, handling tool calls."""
         content = ""
 
         for iteration in range(self._max_function_calls + 1):
             tool_choice = "auto" if iteration < self._max_function_calls else "none"
 
-            # Stream from hassai-bridge server via SSE
-            delta_gen = self._sse_to_ha_deltas(messages, tools, tool_choice)
+            result = await self._call_api(messages, tools, tool_choice)
 
-            # Push through ChatLog for streaming display
-            contents: list[
-                conversation.AssistantContent | conversation.ToolResultContent
-            ] = []
-            try:
-                async for c in chat_log.async_add_delta_content_stream(
-                    self.entity_id, delta_gen
-                ):
-                    contents.append(c)
-            except Exception:
-                _LOGGER.exception("Error during streaming delta processing")
+            choice = result.get("choices", [{}])[0]
+            message = choice.get("message", {})
+            content = message.get("content", "") or ""
+            tool_calls = message.get("tool_calls")
 
-            _LOGGER.debug(
-                "Streaming iteration %d: received %d content objects",
-                iteration,
-                len(contents),
-            )
-
-            # Extract content and tool calls from the streamed response
-            pending_tool_calls: list[llm.ToolInput] = []
-            for c in contents:
-                if isinstance(c, conversation.AssistantContent):
-                    _LOGGER.debug(
-                        "AssistantContent: content=%r, thinking_content=%r, tool_calls=%s",
-                        c.content[:80] if c.content else None,
-                        c.thinking_content[:80] if c.thinking_content else None,
-                        bool(c.tool_calls),
-                    )
-                    if c.content:
-                        content = c.content
-                    elif not content and c.thinking_content:
-                        # Fallback: some models put the response
-                        # in thinking_content with no separate content
-                        content = c.thinking_content
-                    if c.tool_calls:
-                        pending_tool_calls.extend(c.tool_calls)
-
-            if not pending_tool_calls:
+            if not tool_calls:
                 break
 
-            # Add assistant message with tool calls to messages for next iteration
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [
-                        {
-                            "id": tc.id,
-                            "type": "function",
-                            "function": {
-                                "name": tc.tool_name,
-                                "arguments": json.dumps(tc.tool_args),
-                            },
-                        }
-                        for tc in pending_tool_calls
-                    ],
-                }
-            )
+            # Append assistant message with tool_calls to conversation
+            messages.append(message)
 
             # Execute each tool call
-            for tc in pending_tool_calls:
-                tc_result = await self._execute_tool_call_from_input(
+            for tc in tool_calls:
+                tc_result = await self._execute_tool_call(
                     tc, functions, exposed_entities
                 )
-
-                # Ensure result is a dict for ToolResultContent
-                if isinstance(tc_result, list):
-                    result_dict = {"results": tc_result}
-                elif isinstance(tc_result, dict):
-                    result_dict = tc_result
-                else:
-                    result_dict = {"result": str(tc_result)}
-
-                # Add tool result to ChatLog
-                chat_log.async_add_assistant_content_without_tools(
-                    conversation.ToolResultContent(
-                        agent_id=self.entity_id,
-                        tool_call_id=tc.id,
-                        tool_name=tc.tool_name,
-                        tool_result=result_dict,
-                    )
-                )
-
-                # Add to messages for next API call
                 messages.append(
                     {
-                        "tool_call_id": tc.id,
+                        "tool_call_id": tc["id"],
                         "role": "tool",
-                        "name": tc.tool_name,
+                        "name": tc["function"]["name"],
                         "content": (
                             json.dumps(tc_result)
                             if isinstance(tc_result, (dict, list))
@@ -387,105 +297,13 @@ class HASSAIBridgeAgent(ConversationEntity):
 
         return content
 
-    async def _sse_to_ha_deltas(  # noqa: C901
+    async def _call_api(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict] | None,
-        tool_choice: str,
-    ):
-        """Parse SSE from hassai-bridge and yield HA ChatLog deltas."""
-        tool_calls_acc: dict[int, dict[str, Any]] = {}
-        started = False
-        content_count = 0
-        reasoning_count = 0
-
-        async for line in self._raw_sse_stream(messages, tools, tool_choice):
-            if not line.startswith("data: "):
-                continue
-
-            data_str = line[6:].strip()
-            if data_str == "[DONE]":
-                break
-
-            try:
-                data = json.loads(data_str)
-            except json.JSONDecodeError:
-                continue
-
-            choice = data.get("choices", [{}])[0]
-            delta = choice.get("delta", {})
-
-            content_text = delta.get("content")
-            reasoning_text = delta.get("reasoning_content")
-            tc_deltas = delta.get("tool_calls")
-
-            # Start new assistant message on first real content
-            if not started and (content_text or reasoning_text or tc_deltas):
-                yield {"role": "assistant"}
-                started = True
-
-            if content_text:
-                content_count += 1
-                yield {"content": content_text}
-
-            if reasoning_text:
-                reasoning_count += 1
-                yield {"thinking_content": reasoning_text}
-
-            # Tool calls arrive incrementally — accumulate them
-            if tc_deltas:
-                for tc_delta in tc_deltas:
-                    idx = tc_delta.get("index", 0)
-                    if idx not in tool_calls_acc:
-                        tool_calls_acc[idx] = {
-                            "id": tc_delta.get("id", ""),
-                            "name": (
-                                tc_delta.get("function", {}).get("name", "")
-                            ),
-                            "arguments": "",
-                        }
-                    tc = tool_calls_acc[idx]
-                    if tc_delta.get("id"):
-                        tc["id"] = tc_delta["id"]
-                    if func := tc_delta.get("function"):
-                        if func.get("name"):
-                            tc["name"] = func["name"]
-                        tc["arguments"] += func.get("arguments", "")
-
-        _LOGGER.debug(
-            "SSE stream finished: started=%s, content_chunks=%d, reasoning_chunks=%d, tool_calls=%d",
-            started,
-            content_count,
-            reasoning_count,
-            len(tool_calls_acc),
-        )
-
-        # Yield accumulated tool calls at end of stream
-        if tool_calls_acc:
-            tool_inputs = []
-            for idx in sorted(tool_calls_acc):
-                tc = tool_calls_acc[idx]
-                try:
-                    args = json.loads(tc["arguments"])
-                except json.JSONDecodeError:
-                    args = {}
-                tool_inputs.append(
-                    llm.ToolInput(
-                        id=tc["id"],
-                        tool_name=tc["name"],
-                        tool_args=args,
-                        external=True,
-                    )
-                )
-            yield {"tool_calls": tool_inputs}
-
-    async def _raw_sse_stream(
-        self,
-        messages: list[dict[str, Any]],
-        tools: list[dict] | None,
-        tool_choice: str,
-    ):
-        """Make streaming POST to hassai-bridge and yield SSE lines."""
+        tool_choice: str = "auto",
+    ) -> dict[str, Any]:
+        """Call the HASSAI Bridge /v1/chat/completions endpoint."""
         client = get_async_client(self.hass)
 
         headers: dict[str, str] = {"Content-Type": "application/json"}
@@ -496,7 +314,7 @@ class HASSAIBridgeAgent(ConversationEntity):
             "messages": messages,
             "max_tokens": self._max_tokens,
             "temperature": self._temperature,
-            "stream": True,
+            "stream": False,
         }
 
         if self._model and self._model != "default":
@@ -506,63 +324,52 @@ class HASSAIBridgeAgent(ConversationEntity):
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice
 
-        _LOGGER.debug(
-            "Streaming POST to %s/v1/chat/completions (model=%s, %d messages, tools=%s)",
-            self._base_url,
-            self._model,
-            len(messages),
-            bool(tools),
-        )
-
         try:
-            async with client.stream(
-                "POST",
+            response = await client.post(
                 f"{self._base_url}/v1/chat/completions",
                 json=payload,
                 headers=headers,
                 timeout=120.0,
-            ) as response:
-                _LOGGER.debug("Streaming response status: %d", response.status_code)
-                if response.status_code == 401:
-                    raise HomeAssistantError(
-                        "Invalid API key for HASSAI Bridge"
-                    )
-                if response.status_code >= 400:
-                    error_text = ""
-                    async for chunk in response.aiter_text():
-                        error_text += chunk
-                        if len(error_text) > 500:
-                            break
-                    _LOGGER.error(
-                        "HASSAI Bridge returned %s: %s",
-                        response.status_code,
-                        error_text[:500],
-                    )
-                    raise HomeAssistantError(
-                        f"HASSAI Bridge error (HTTP {response.status_code})"
-                    )
-
-                async for line in response.aiter_lines():
-                    line = line.strip()
-                    if line:
-                        yield line
-        except HomeAssistantError:
-            raise
+            )
         except Exception as err:
             _LOGGER.error("Error calling HASSAI Bridge: %s", err)
             raise HomeAssistantError(
                 f"Error communicating with HASSAI Bridge: {err}"
             ) from err
 
-    async def _execute_tool_call_from_input(
+        if response.status_code == 401:
+            raise HomeAssistantError("Invalid API key for HASSAI Bridge")
+        if response.status_code >= 400:
+            _LOGGER.error(
+                "HASSAI Bridge returned %s: %s",
+                response.status_code,
+                response.text[:500],
+            )
+            raise HomeAssistantError(
+                f"HASSAI Bridge error (HTTP {response.status_code})"
+            )
+
+        try:
+            return response.json()
+        except Exception as err:
+            raise HomeAssistantError(
+                f"Invalid response from HASSAI Bridge: {err}"
+            ) from err
+
+    async def _execute_tool_call(
         self,
-        tool_input: llm.ToolInput,
+        tool_call: dict[str, Any],
         functions: list[dict],
         exposed_entities: list[dict],
     ) -> Any:
-        """Execute a tool call from an llm.ToolInput."""
-        func_name = tool_input.tool_name
-        arguments = tool_input.tool_args
+        """Execute a tool call from the LLM."""
+        func_name = tool_call["function"]["name"]
+
+        try:
+            arguments = json.loads(tool_call["function"]["arguments"])
+        except (json.JSONDecodeError, KeyError) as err:
+            _LOGGER.error("Invalid tool call arguments: %s", err)
+            return {"error": f"Invalid arguments: {err}"}
 
         # Find matching function definition
         func_def = next(
