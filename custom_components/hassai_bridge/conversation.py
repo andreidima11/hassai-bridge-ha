@@ -38,6 +38,7 @@ from .const import (
     DEFAULT_TEMPERATURE,
     DOMAIN,
 )
+from . import automations as automation_tools
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -441,6 +442,52 @@ class HASSAIBridgeAgent(ConversationEntity):
 
         if func_type == "native" and native_name == "execute_service":
             return await self._execute_services(arguments, exposed_entities)
+
+        if func_type == "native" and native_name == "list_automations":
+            return automation_tools.list_automations(self.hass)
+
+        if func_type == "native" and native_name == "get_automation":
+            return await automation_tools.get_automation(
+                self.hass,
+                automation_id=arguments.get("automation_id"),
+                entity_id=arguments.get("entity_id"),
+            )
+
+        if func_type == "native" and native_name == "create_automation":
+            return await automation_tools.create_automation(
+                self.hass,
+                alias=arguments.get("alias", ""),
+                triggers=arguments.get("triggers") or arguments.get("trigger"),
+                actions=arguments.get("actions") or arguments.get("action"),
+                conditions=arguments.get("conditions", arguments.get("condition")),
+                description=arguments.get("description"),
+                mode=arguments.get("mode"),
+                automation_id=arguments.get("automation_id"),
+                confirm=bool(arguments.get("confirm", False)),
+            )
+
+        if func_type == "native" and native_name == "update_automation":
+            return await automation_tools.update_automation(
+                self.hass,
+                automation_id=arguments.get("automation_id", ""),
+                updates=arguments.get("updates") or {},
+                confirm=bool(arguments.get("confirm", False)),
+            )
+
+        if func_type == "native" and native_name == "delete_automation":
+            return await automation_tools.delete_automation(
+                self.hass,
+                automation_id=arguments.get("automation_id", ""),
+                confirm=bool(arguments.get("confirm", False)),
+            )
+
+        if func_type == "native" and native_name == "toggle_automation":
+            return await automation_tools.toggle_automation(
+                self.hass,
+                entity_id=arguments.get("entity_id"),
+                automation_id=arguments.get("automation_id"),
+                enabled=arguments.get("enabled"),
+            )
 
         return {"error": f"Unsupported function: {func_name}"}
 

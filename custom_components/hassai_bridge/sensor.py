@@ -16,6 +16,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.device_registry import DeviceEntryType
 from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.update_coordinator import (
+    CoordinatorEntity,
+    DataUpdateCoordinator,
+    UpdateFailed,
+)
 
 from .const import CONF_API_KEY, CONF_BASE_URL, DOMAIN
 
@@ -34,7 +39,8 @@ async def async_setup_entry(
     api_key = entry.data.get(CONF_API_KEY, "")
 
     coordinator = HASSAIDataCoordinator(hass, base_url, api_key)
-    await coordinator.async_refresh()
+    await coordinator.async_config_entry_first_refresh()
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {"coordinator": coordinator}
 
     entities = [
         HASSAIProviderSensor(coordinator, entry),
@@ -48,19 +54,21 @@ async def async_setup_entry(
         HASSAIProviderCountSensor(coordinator, entry),
         HASSAIVersionSensor(coordinator, entry),
     ]
-    async_add_entities(entities, True)
+    async_add_entities(entities)
 
 
-class HASSAIDataCoordinator:
+class HASSAIDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Fetch data from HASSAI Bridge APIs."""
 
     def __init__(self, hass: HomeAssistant, base_url: str, api_key: str) -> None:
-        self.hass = hass
+        super().__init__(
+            hass,
+            _LOGGER,
+            name="HASSAI Bridge",
+            update_interval=SCAN_INTERVAL,
+        )
         self.base_url = base_url
         self.api_key = api_key
-        self.info_data: dict[str, Any] = {}
-        self.stats_data: dict[str, Any] = {}
-        self.memory_data: dict[str, Any] = {}
 
     def _headers(self) -> dict[str, str]:
         h: dict[str, str] = {}
@@ -68,24 +76,34 @@ class HASSAIDataCoordinator:
             h["Authorization"] = f"Bearer {self.api_key}"
         return h
 
-    async def async_refresh(self) -> None:
+    async def _async_update_data(self) -> dict[str, Any]:
         """Fetch all data from the bridge."""
         client = get_async_client(self.hass)
         headers = self._headers()
+        info_data: dict[str, Any] = {}
+        stats_data: dict[str, Any] = {}
+        memory_data: dict[str, Any] = {}
+        errors: list[str] = []
 
-        # Fetch info
         try:
             resp = await client.get(
                 f"{self.base_url}/api/settings/info",
                 headers=headers,
                 timeout=15.0,
             )
-            if resp.status_code < 400:
-                self.info_data = resp.json()
-        except Exception:
-            _LOGGER.debug("Failed to fetch info from HASSAI Bridge")
+            if resp.status_code == 401:
+                raise UpdateFailed(
+                    "Unauthorized (401) fetching /api/settings/info — check API key"
+                )
+            if resp.status_code >= 400:
+                errors.append(f"info HTTP {resp.status_code}")
+            else:
+                info_data = resp.json()
+        except UpdateFailed:
+            raise
+        except Exception as err:
+            raise UpdateFailed(f"Failed to fetch info from HASSAI Bridge: {err}") from err
 
-        # Fetch stats
         try:
             resp = await client.get(
                 f"{self.base_url}/api/settings/stats?days=30",
@@ -93,11 +111,13 @@ class HASSAIDataCoordinator:
                 timeout=15.0,
             )
             if resp.status_code < 400:
-                self.stats_data = resp.json()
-        except Exception:
-            _LOGGER.debug("Failed to fetch stats from HASSAI Bridge")
+                stats_data = resp.json()
+            else:
+                errors.append(f"stats HTTP {resp.status_code}")
+        except Exception as err:
+            _LOGGER.warning("Failed to fetch stats from HASSAI Bridge: %s", err)
+            errors.append("stats error")
 
-        # Fetch memory stats for first user
         try:
             resp = await client.get(
                 f"{self.base_url}/api/memory/users",
@@ -108,7 +128,11 @@ class HASSAIDataCoordinator:
                 data = resp.json()
                 user_list = data.get("users", data) if isinstance(data, dict) else data
                 if user_list and isinstance(user_list, list):
-                    user_id = user_list[0] if isinstance(user_list[0], str) else user_list[0].get("user_id", "")
+                    user_id = (
+                        user_list[0]
+                        if isinstance(user_list[0], str)
+                        else user_list[0].get("user_id", "")
+                    )
                     if user_id:
                         resp2 = await client.get(
                             f"{self.base_url}/api/memory/stats/{user_id}",
@@ -116,16 +140,42 @@ class HASSAIDataCoordinator:
                             timeout=10.0,
                         )
                         if resp2.status_code < 400:
-                            self.memory_data = resp2.json()
-        except Exception:
-            _LOGGER.debug("Failed to fetch memory stats from HASSAI Bridge")
+                            memory_data = resp2.json()
+            elif resp.status_code not in (401, 403):
+                errors.append(f"memory HTTP {resp.status_code}")
+        except Exception as err:
+            _LOGGER.debug("Failed to fetch memory stats from HASSAI Bridge: %s", err)
+
+        if not info_data:
+            raise UpdateFailed(
+                "HASSAI Bridge info unavailable"
+                + (f" ({', '.join(errors)})" if errors else "")
+            )
+
+        return {
+            "info": info_data,
+            "stats": stats_data,
+            "memory": memory_data,
+            "errors": errors,
+        }
+
+    @property
+    def info_data(self) -> dict[str, Any]:
+        return (self.data or {}).get("info", {})
+
+    @property
+    def stats_data(self) -> dict[str, Any]:
+        return (self.data or {}).get("stats", {})
+
+    @property
+    def memory_data(self) -> dict[str, Any]:
+        return (self.data or {}).get("memory", {})
 
 
-class HASSAIBaseSensor(SensorEntity):
+class HASSAIBaseSensor(CoordinatorEntity[HASSAIDataCoordinator], SensorEntity):
     """Base sensor for HASSAI Bridge."""
 
     _attr_has_entity_name = True
-    _attr_should_poll = True
 
     def __init__(
         self,
@@ -135,7 +185,7 @@ class HASSAIBaseSensor(SensorEntity):
         name: str,
         icon: str,
     ) -> None:
-        self.coordinator = coordinator
+        super().__init__(coordinator)
         self.entry = entry
         self._attr_unique_id = f"{entry.entry_id}_{key}"
         self._attr_name = name
@@ -147,10 +197,6 @@ class HASSAIBaseSensor(SensorEntity):
             entry_type=DeviceEntryType.SERVICE,
         )
 
-    async def async_update(self) -> None:
-        """Update sensor data."""
-        await self.coordinator.async_refresh()
-
 
 class HASSAIProviderSensor(HASSAIBaseSensor):
     """Active provider sensor."""
@@ -160,17 +206,21 @@ class HASSAIProviderSensor(HASSAIBaseSensor):
 
     @property
     def native_value(self) -> str | None:
-        providers = self.coordinator.info_data.get("providers", [])
-        active_id = self.coordinator.info_data.get("active_provider")
+        info = self.coordinator.info_data
+        providers = info.get("providers", [])
+        active_id = info.get("active_provider")
         for p in providers:
             if p.get("id") == active_id:
                 return p.get("name", active_id)
-        return active_id
+        # Fallback to services.provider block
+        provider = (info.get("services") or {}).get("provider") or {}
+        return provider.get("name") or active_id or None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        providers = self.coordinator.info_data.get("providers", [])
-        active_id = self.coordinator.info_data.get("active_provider")
+        info = self.coordinator.info_data
+        providers = info.get("providers", [])
+        active_id = info.get("active_provider")
         for p in providers:
             if p.get("id") == active_id:
                 return {
@@ -178,6 +228,13 @@ class HASSAIProviderSensor(HASSAIBaseSensor):
                     "provider_type": p.get("type"),
                     "base_url": p.get("base_url"),
                 }
+        provider = (info.get("services") or {}).get("provider") or {}
+        if provider:
+            return {
+                "provider_id": provider.get("id"),
+                "provider_type": provider.get("type"),
+                "base_url": provider.get("url"),
+            }
         return {}
 
 
@@ -189,12 +246,14 @@ class HASSAIModelSensor(HASSAIBaseSensor):
 
     @property
     def native_value(self) -> str | None:
-        providers = self.coordinator.info_data.get("providers", [])
-        active_id = self.coordinator.info_data.get("active_provider")
+        info = self.coordinator.info_data
+        providers = info.get("providers", [])
+        active_id = info.get("active_provider")
         for p in providers:
             if p.get("id") == active_id:
                 return p.get("model")
-        return None
+        provider = (info.get("services") or {}).get("provider") or {}
+        return provider.get("model")
 
 
 class HASSAIUptimeSensor(HASSAIBaseSensor):
@@ -239,7 +298,9 @@ class HASSAITotalRequestsSensor(HASSAIBaseSensor):
 
     @property
     def native_value(self) -> int | None:
-        return self.coordinator.stats_data.get("total_requests")
+        if not self.coordinator.stats_data:
+            return 0
+        return self.coordinator.stats_data.get("total_requests", 0)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -263,7 +324,7 @@ class HASSAITotalTokensSensor(HASSAIBaseSensor):
     @property
     def native_value(self) -> int | None:
         tokens = self.coordinator.stats_data.get("tokens", {})
-        return tokens.get("total")
+        return tokens.get("total", 0) if self.coordinator.stats_data else 0
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -284,7 +345,9 @@ class HASSAISearchRequestsSensor(HASSAIBaseSensor):
 
     @property
     def native_value(self) -> int | None:
-        return self.coordinator.stats_data.get("search_requests")
+        if not self.coordinator.stats_data:
+            return 0
+        return self.coordinator.stats_data.get("search_requests", 0)
 
 
 class HASSAIStreamRequestsSensor(HASSAIBaseSensor):
@@ -297,7 +360,9 @@ class HASSAIStreamRequestsSensor(HASSAIBaseSensor):
 
     @property
     def native_value(self) -> int | None:
-        return self.coordinator.stats_data.get("stream_requests")
+        if not self.coordinator.stats_data:
+            return 0
+        return self.coordinator.stats_data.get("stream_requests", 0)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -316,7 +381,11 @@ class HASSAIMemoriesSensor(HASSAIBaseSensor):
 
     @property
     def native_value(self) -> int | None:
-        return self.coordinator.memory_data.get("total")
+        # Prefer memory endpoint; fall back to info.stats
+        if "total" in self.coordinator.memory_data:
+            return self.coordinator.memory_data.get("total", 0)
+        stats = self.coordinator.info_data.get("stats") or {}
+        return stats.get("total_memories", 0)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -335,7 +404,7 @@ class HASSAIProviderCountSensor(HASSAIBaseSensor):
     @property
     def native_value(self) -> int | None:
         providers = self.coordinator.info_data.get("providers", [])
-        return len(providers) if providers else None
+        return len(providers)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
