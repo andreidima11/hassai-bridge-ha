@@ -39,6 +39,7 @@ from .const import (
     DOMAIN,
 )
 from . import automations as automation_tools
+from . import logs as log_tools
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -494,6 +495,24 @@ class HASSAIBridgeAgent(ConversationEntity):
                     entity_id=arguments.get("entity_id"),
                     automation_id=arguments.get("automation_id"),
                     enabled=arguments.get("enabled"),
+                )
+
+            if func_type == "native" and native_name == "get_ha_logs":
+                return log_tools.get_ha_system_logs(
+                    self.hass,
+                    level=arguments.get("level"),
+                    search=arguments.get("search"),
+                    limit=arguments.get("limit", 30),
+                )
+
+            if func_type == "native" and native_name == "get_bridge_logs":
+                return await log_tools.get_bridge_logs(
+                    self.hass,
+                    base_url=self._base_url,
+                    api_key=self._api_key,
+                    level=arguments.get("level"),
+                    search=arguments.get("search"),
+                    limit=arguments.get("limit", 50),
                 )
         except Exception as err:
             _LOGGER.exception("Error executing tool %s", func_name)

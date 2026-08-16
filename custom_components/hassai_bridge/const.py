@@ -39,6 +39,11 @@ Automation rules:
 - For create/update/delete you MUST first explain the plan, ask for explicit confirmation, then call the tool again with confirm=true.
 - Prefer modern keys: triggers, conditions, actions.
 - Keep automations simple and safe; never target unexposed entities in actions.
+
+Diagnostics:
+- Use get_ha_logs for Home Assistant WARNING/ERROR diagnostics from chat.
+- Use get_bridge_logs for HASSAI Bridge server logs.
+- Prefer filtering with search/level; summarize findings instead of dumping raw walls of text.
 """
 
 DEFAULT_CONF_FUNCTIONS = [
@@ -215,5 +220,59 @@ DEFAULT_CONF_FUNCTIONS = [
             },
         },
         "function": {"type": "native", "name": "toggle_automation"},
+    },
+    {
+        "spec": {
+            "name": "get_ha_logs",
+            "description": (
+                "Read recent Home Assistant system logs (WARNING/ERROR) for diagnostics. "
+                "Use when the user asks why something failed, what errors occurred, or to troubleshoot."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "level": {
+                        "type": "string",
+                        "description": "Optional filter: ERROR, WARNING, or ALL (default ALL).",
+                    },
+                    "search": {
+                        "type": "string",
+                        "description": "Optional case-insensitive text filter (integration name, entity, error text).",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Max entries to return (1-100, default 30).",
+                    },
+                },
+            },
+        },
+        "function": {"type": "native", "name": "get_ha_logs"},
+    },
+    {
+        "spec": {
+            "name": "get_bridge_logs",
+            "description": (
+                "Read recent HASSAI Bridge server logs for diagnostics "
+                "(chat/API/memory/provider issues)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "level": {
+                        "type": "string",
+                        "description": "Optional filter: DEBUG, INFO, WARNING, ERROR, CRITICAL, or ALL.",
+                    },
+                    "search": {
+                        "type": "string",
+                        "description": "Optional case-insensitive text filter.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Max entries to return (1-200, default 50).",
+                    },
+                },
+            },
+        },
+        "function": {"type": "native", "name": "get_bridge_logs"},
     },
 ]
