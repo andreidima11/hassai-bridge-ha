@@ -7,7 +7,12 @@ Custom Home Assistant integration that connects to a [HASSAI Bridge](https://git
 - **Conversation Agent** — Registers as a native HA conversation agent (works with Assist pipeline)
 - **Device Control** — Controls exposed HA entities via `execute_services` tool calling
 - **Automations** — List/inspect/create/update/delete/toggle automations (mutating actions require `confirm=true`)
-- **Diagnostics from chat** — Read Home Assistant system logs and HASSAI Bridge logs via Assist tools
+- **Diagnostics from chat** — HA system logs + HASSAI Bridge logs
+- **History & statistics** — Query recorder history and long-term stats from Assist
+- **Scenes / scripts / helpers** — Activate scenes, run scripts, read/set `input_*` helpers
+- **Areas** — List rooms and entities by area
+- **Automation traces** — Inspect why an automation ran or did not run
+- **Selective reload** — Reload automation/script/scene/template/helpers/core (confirm required)
 - **Memory & Search** — The HASSAI Bridge server handles long-term memory, web search, and context augmentation
 - **Jinja2 Prompts** — System prompt supports Jinja2 templates with exposed entity data
 - **Configurable** — Model, temperature, max tokens, and function specs are all configurable via the UI

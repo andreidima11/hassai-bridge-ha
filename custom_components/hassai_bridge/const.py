@@ -16,7 +16,7 @@ CONF_FUNCTIONS = "functions"
 DEFAULT_CHAT_MODEL = "default"
 DEFAULT_MAX_TOKENS = 2048
 DEFAULT_TEMPERATURE = 0.7
-DEFAULT_MAX_FUNCTION_CALLS_PER_CONVERSATION = 5
+DEFAULT_MAX_FUNCTION_CALLS_PER_CONVERSATION = 8
 DEFAULT_CONTEXT_THRESHOLD = 12000
 
 DEFAULT_PROMPT = """Current Time: {{now()}}
@@ -44,6 +44,25 @@ Diagnostics:
 - Use get_ha_logs for Home Assistant WARNING/ERROR diagnostics from chat.
 - Use get_bridge_logs for HASSAI Bridge server logs.
 - Prefer filtering with search/level; summarize findings instead of dumping raw walls of text.
+
+History & statistics:
+- Use get_history for recent state changes (relative times like "24h", "7d" are allowed).
+- Use get_statistics for averages/min/max/sum over hour/day/week periods.
+- Do NOT invent past values — always query tools.
+
+Scenes, scripts, helpers:
+- list_scenes / activate_scene, list_scripts / run_script, list_helpers / set_helper.
+- set_helper requires confirm=true after explaining the change.
+
+Areas:
+- list_areas, then get_area_entities for "everything in <room>" style questions.
+
+Automation traces:
+- list_traces then get_trace to explain why an automation ran or did not run.
+
+Reload:
+- reload_config can reload automation/script/scene/template/helpers/core/all.
+- Always preview first; only apply with confirm=true.
 """
 
 DEFAULT_CONF_FUNCTIONS = [
@@ -274,5 +293,287 @@ DEFAULT_CONF_FUNCTIONS = [
             },
         },
         "function": {"type": "native", "name": "get_bridge_logs"},
+    },
+    {
+        "spec": {
+            "name": "get_history",
+            "description": (
+                "Get Home Assistant state history for entities over a time range. "
+                "Use for questions like when something changed, how often a door opened, etc."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "entity_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "One or more entity_id values (max 10).",
+                    },
+                    "entity_id": {
+                        "type": "string",
+                        "description": "Single entity_id alternative to entity_ids.",
+                    },
+                    "start": {
+                        "type": "string",
+                        "description": "Start time ISO or relative like 24h, 7d (default 24h ago).",
+                    },
+                    "end": {
+                        "type": "string",
+                        "description": "End time ISO or relative (default now).",
+                    },
+                    "limit_per_entity": {
+                        "type": "integer",
+                        "description": "Max points per entity (default 50, max 200).",
+                    },
+                },
+                "required": [],
+            },
+        },
+        "function": {"type": "native", "name": "get_history"},
+    },
+    {
+        "spec": {
+            "name": "get_statistics",
+            "description": (
+                "Get long-term statistics (mean/min/max/sum/change) for sensors. "
+                "Use for averages, energy totals, daily/weekly summaries."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "entity_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Statistic/entity ids (max 10).",
+                    },
+                    "entity_id": {"type": "string"},
+                    "start": {
+                        "type": "string",
+                        "description": "Start ISO or relative (default 24h ago).",
+                    },
+                    "end": {"type": "string", "description": "End ISO or relative (default now)."},
+                    "period": {
+                        "type": "string",
+                        "description": "5minute|hour|day|week|month|year (default hour).",
+                    },
+                    "types": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Subset of mean,min,max,sum,change,state,last_reset.",
+                    },
+                },
+            },
+        },
+        "function": {"type": "native", "name": "get_statistics"},
+    },
+    {
+        "spec": {
+            "name": "list_scenes",
+            "description": "List Home Assistant scenes.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+        "function": {"type": "native", "name": "list_scenes"},
+    },
+    {
+        "spec": {
+            "name": "activate_scene",
+            "description": "Activate a Home Assistant scene by entity_id.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "entity_id": {
+                        "type": "string",
+                        "description": "scene.some_name",
+                    },
+                },
+                "required": ["entity_id"],
+            },
+        },
+        "function": {"type": "native", "name": "activate_scene"},
+    },
+    {
+        "spec": {
+            "name": "list_scripts",
+            "description": "List Home Assistant scripts.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+        "function": {"type": "native", "name": "list_scripts"},
+    },
+    {
+        "spec": {
+            "name": "run_script",
+            "description": "Run a Home Assistant script, optionally with variables.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "entity_id": {"type": "string", "description": "script.some_name"},
+                    "script_id": {
+                        "type": "string",
+                        "description": "Script object id without domain, alternative to entity_id.",
+                    },
+                    "variables": {
+                        "type": "object",
+                        "description": "Optional variables passed to the script.",
+                    },
+                },
+            },
+        },
+        "function": {"type": "native", "name": "run_script"},
+    },
+    {
+        "spec": {
+            "name": "list_helpers",
+            "description": "List input_* helpers (boolean/number/text/select/datetime/button).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "domain": {
+                        "type": "string",
+                        "description": "Optional filter e.g. input_boolean.",
+                    },
+                },
+            },
+        },
+        "function": {"type": "native", "name": "list_helpers"},
+    },
+    {
+        "spec": {
+            "name": "set_helper",
+            "description": (
+                "Set an input_* helper value. First call with confirm=false to preview; "
+                "after user approval call again with confirm=true."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "entity_id": {"type": "string"},
+                    "value": {
+                        "description": "New value (bool/number/string/option/datetime dict).",
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to apply the change.",
+                    },
+                },
+                "required": ["entity_id"],
+            },
+        },
+        "function": {"type": "native", "name": "set_helper"},
+    },
+    {
+        "spec": {
+            "name": "list_areas",
+            "description": "List Home Assistant areas/rooms.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+        "function": {"type": "native", "name": "list_areas"},
+    },
+    {
+        "spec": {
+            "name": "get_area_entities",
+            "description": (
+                "List entities in an area/room (by area name, alias, or area_id). "
+                "Use for questions like what is in the bedroom."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "area": {
+                        "type": "string",
+                        "description": "Area name, alias, or area_id.",
+                    },
+                    "domain": {
+                        "type": "string",
+                        "description": "Optional domain filter e.g. light, sensor.",
+                    },
+                    "include_unavailable": {
+                        "type": "boolean",
+                        "description": "Include entities without current state (default true).",
+                    },
+                },
+                "required": ["area"],
+            },
+        },
+        "function": {"type": "native", "name": "get_area_entities"},
+    },
+    {
+        "spec": {
+            "name": "list_traces",
+            "description": (
+                "List recent automation/script traces to debug why something ran or did not run."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "domain": {
+                        "type": "string",
+                        "description": "automation (default) or script.",
+                    },
+                    "entity_id": {
+                        "type": "string",
+                        "description": "Optional automation.xxx / script.xxx filter.",
+                    },
+                    "item_id": {
+                        "type": "string",
+                        "description": "Optional object id without domain.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Max traces (default 20).",
+                    },
+                },
+            },
+        },
+        "function": {"type": "native", "name": "list_traces"},
+    },
+    {
+        "spec": {
+            "name": "get_trace",
+            "description": "Get one automation/script trace details by run_id from list_traces.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "run_id": {"type": "string"},
+                    "domain": {
+                        "type": "string",
+                        "description": "automation (default) or script.",
+                    },
+                    "entity_id": {"type": "string"},
+                    "item_id": {"type": "string"},
+                },
+                "required": ["run_id"],
+            },
+        },
+        "function": {"type": "native", "name": "get_trace"},
+    },
+    {
+        "spec": {
+            "name": "reload_config",
+            "description": (
+                "Reload Home Assistant YAML/config for a target "
+                "(automation, script, scene, template, helpers, core, all). "
+                "Preview with confirm=false; apply with confirm=true."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": (
+                            "One of: all, core, templates, automation, script, scene, "
+                            "template, input_boolean, input_button, input_datetime, "
+                            "input_number, input_select, input_text, group, person, zone, "
+                            "timer, counter, schedule."
+                        ),
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to actually reload.",
+                    },
+                },
+                "required": ["target"],
+            },
+        },
+        "function": {"type": "native", "name": "reload_config"},
     },
 ]

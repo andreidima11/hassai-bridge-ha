@@ -38,8 +38,13 @@ from .const import (
     DEFAULT_TEMPERATURE,
     DOMAIN,
 )
+from . import area_tools
 from . import automations as automation_tools
+from . import control_tools
+from . import history_tools
 from . import logs as log_tools
+from . import reload_tools
+from . import trace_tools
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -513,6 +518,96 @@ class HASSAIBridgeAgent(ConversationEntity):
                     level=arguments.get("level"),
                     search=arguments.get("search"),
                     limit=arguments.get("limit", 50),
+                )
+
+            if func_type == "native" and native_name == "get_history":
+                return await history_tools.get_history(
+                    self.hass,
+                    entity_ids=arguments.get("entity_ids") or arguments.get("entity_id"),
+                    start=arguments.get("start"),
+                    end=arguments.get("end"),
+                    limit_per_entity=arguments.get("limit_per_entity", 50),
+                    significant_changes_only=bool(
+                        arguments.get("significant_changes_only", True)
+                    ),
+                )
+
+            if func_type == "native" and native_name == "get_statistics":
+                return await history_tools.get_statistics(
+                    self.hass,
+                    entity_ids=arguments.get("entity_ids") or arguments.get("entity_id"),
+                    start=arguments.get("start"),
+                    end=arguments.get("end"),
+                    period=arguments.get("period", "hour"),
+                    types=arguments.get("types"),
+                )
+
+            if func_type == "native" and native_name == "list_scenes":
+                return control_tools.list_scenes(self.hass)
+
+            if func_type == "native" and native_name == "activate_scene":
+                return await control_tools.activate_scene(
+                    self.hass, entity_id=arguments.get("entity_id", "")
+                )
+
+            if func_type == "native" and native_name == "list_scripts":
+                return control_tools.list_scripts(self.hass)
+
+            if func_type == "native" and native_name == "run_script":
+                return await control_tools.run_script(
+                    self.hass,
+                    entity_id=arguments.get("entity_id"),
+                    script_id=arguments.get("script_id"),
+                    variables=arguments.get("variables"),
+                )
+
+            if func_type == "native" and native_name == "list_helpers":
+                return control_tools.list_helpers(
+                    self.hass, domain=arguments.get("domain")
+                )
+
+            if func_type == "native" and native_name == "set_helper":
+                return await control_tools.set_helper(
+                    self.hass,
+                    entity_id=arguments.get("entity_id", ""),
+                    value=arguments.get("value"),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
+
+            if func_type == "native" and native_name == "list_areas":
+                return area_tools.list_areas(self.hass)
+
+            if func_type == "native" and native_name == "get_area_entities":
+                return area_tools.get_area_entities(
+                    self.hass,
+                    area=arguments.get("area") or arguments.get("area_id") or arguments.get("name"),
+                    domain=arguments.get("domain"),
+                    include_unavailable=bool(arguments.get("include_unavailable", True)),
+                )
+
+            if func_type == "native" and native_name == "list_traces":
+                return await trace_tools.list_traces(
+                    self.hass,
+                    domain=arguments.get("domain", "automation"),
+                    item_id=arguments.get("item_id"),
+                    entity_id=arguments.get("entity_id"),
+                    limit=arguments.get("limit", 20),
+                )
+
+            if func_type == "native" and native_name == "get_trace":
+                return await trace_tools.get_trace(
+                    self.hass,
+                    run_id=arguments.get("run_id", ""),
+                    domain=arguments.get("domain", "automation"),
+                    item_id=arguments.get("item_id"),
+                    entity_id=arguments.get("entity_id"),
+                )
+
+            if func_type == "native" and native_name == "reload_config":
+                return await reload_tools.reload_config(
+                    self.hass,
+                    target=arguments.get("target", ""),
+                    confirm=bool(arguments.get("confirm", False)),
                 )
         except Exception as err:
             _LOGGER.exception("Error executing tool %s", func_name)
