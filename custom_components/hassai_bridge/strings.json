@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "HASSAI Bridge Connection",
-        "description": "Configure the connection to your HASSAI Bridge server.",
+        "description": "Made by Andrei Dima. Configure the connection to your HASSAI Bridge server.",
         "data": {
           "base_url": "Bridge URL",
           "api_key": "API Key (leave empty if not configured)"
