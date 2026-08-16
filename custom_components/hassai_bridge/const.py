@@ -63,6 +63,11 @@ Automation traces:
 Reload:
 - reload_config can reload automation/script/scene/template/helpers/core/all.
 - Always preview first; only apply with confirm=true.
+
+Notifications & calendar:
+- list_notify_services / send_notification for phone/HA notifications (confirm=true to send).
+- list_calendars / get_calendar_events for schedule questions ("what's tomorrow?").
+- list_tts_engines / speak_tts to announce on a media_player (confirm=true).
 """
 
 DEFAULT_CONF_FUNCTIONS = [
@@ -575,5 +580,122 @@ DEFAULT_CONF_FUNCTIONS = [
             },
         },
         "function": {"type": "native", "name": "reload_config"},
+    },
+    {
+        "spec": {
+            "name": "list_notify_services",
+            "description": "List available Home Assistant notify services and notify entities.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+        "function": {"type": "native", "name": "list_notify_services"},
+    },
+    {
+        "spec": {
+            "name": "send_notification",
+            "description": (
+                "Send a notification (notify service/entity or persistent_notification). "
+                "Preview with confirm=false; send with confirm=true."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message": {"type": "string"},
+                    "title": {"type": "string"},
+                    "target": {
+                        "type": "string",
+                        "description": (
+                            "notify.mobile_app_..., notify.xxx, or persistent_notification "
+                            "(default persistent_notification)."
+                        ),
+                    },
+                    "data": {
+                        "type": "object",
+                        "description": "Optional extra notify data payload.",
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to actually send.",
+                    },
+                },
+                "required": ["message"],
+            },
+        },
+        "function": {"type": "native", "name": "send_notification"},
+    },
+    {
+        "spec": {
+            "name": "list_calendars",
+            "description": "List Home Assistant calendar entities.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+        "function": {"type": "native", "name": "list_calendars"},
+    },
+    {
+        "spec": {
+            "name": "get_calendar_events",
+            "description": (
+                "Get calendar events in a time range. Use for questions like what is on the schedule tomorrow."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "entity_id": {
+                        "type": "string",
+                        "description": "Optional calendar.xxx; omit to query all calendars.",
+                    },
+                    "start": {
+                        "type": "string",
+                        "description": "Start ISO or relative (default now).",
+                    },
+                    "end": {
+                        "type": "string",
+                        "description": "End ISO or relative.",
+                    },
+                    "duration_hours": {
+                        "type": "integer",
+                        "description": "If end omitted, hours from start (default 24).",
+                    },
+                },
+            },
+        },
+        "function": {"type": "native", "name": "get_calendar_events"},
+    },
+    {
+        "spec": {
+            "name": "list_tts_engines",
+            "description": "List TTS engines/entities and media_player targets for speak_tts.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+        "function": {"type": "native", "name": "list_tts_engines"},
+    },
+    {
+        "spec": {
+            "name": "speak_tts",
+            "description": (
+                "Speak a message via TTS on a media_player. "
+                "Preview with confirm=false; speak with confirm=true."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message": {"type": "string"},
+                    "media_player_entity_id": {
+                        "type": "string",
+                        "description": "media_player.xxx target speaker.",
+                    },
+                    "entity_id": {
+                        "type": "string",
+                        "description": "Optional tts.xxx engine entity.",
+                    },
+                    "cache": {"type": "boolean", "description": "TTS cache (default true)."},
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to actually speak.",
+                    },
+                },
+                "required": ["message", "media_player_entity_id"],
+            },
+        },
+        "function": {"type": "native", "name": "speak_tts"},
     },
 ]

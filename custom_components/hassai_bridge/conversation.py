@@ -43,6 +43,7 @@ from . import automations as automation_tools
 from . import control_tools
 from . import history_tools
 from . import logs as log_tools
+from . import notify_tools
 from . import reload_tools
 from . import trace_tools
 
@@ -607,6 +608,44 @@ class HASSAIBridgeAgent(ConversationEntity):
                 return await reload_tools.reload_config(
                     self.hass,
                     target=arguments.get("target", ""),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
+
+            if func_type == "native" and native_name == "list_notify_services":
+                return notify_tools.list_notify_services(self.hass)
+
+            if func_type == "native" and native_name == "send_notification":
+                return await notify_tools.send_notification(
+                    self.hass,
+                    message=arguments.get("message", ""),
+                    title=arguments.get("title"),
+                    target=arguments.get("target"),
+                    data=arguments.get("data"),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
+
+            if func_type == "native" and native_name == "list_calendars":
+                return notify_tools.list_calendars(self.hass)
+
+            if func_type == "native" and native_name == "get_calendar_events":
+                return await notify_tools.get_calendar_events(
+                    self.hass,
+                    entity_id=arguments.get("entity_id"),
+                    start=arguments.get("start"),
+                    end=arguments.get("end"),
+                    duration_hours=arguments.get("duration_hours"),
+                )
+
+            if func_type == "native" and native_name == "list_tts_engines":
+                return notify_tools.list_tts_engines(self.hass)
+
+            if func_type == "native" and native_name == "speak_tts":
+                return await notify_tools.speak_tts(
+                    self.hass,
+                    message=arguments.get("message", ""),
+                    entity_id=arguments.get("entity_id"),
+                    media_player_entity_id=arguments.get("media_player_entity_id"),
+                    cache=bool(arguments.get("cache", True)),
                     confirm=bool(arguments.get("confirm", False)),
                 )
         except Exception as err:
