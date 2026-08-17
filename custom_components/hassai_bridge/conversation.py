@@ -38,7 +38,15 @@ from .const import (
     DEFAULT_TEMPERATURE,
     DOMAIN,
 )
+from . import area_tools
 from . import automations as automation_tools
+from . import control_tools
+from . import dashboard_tools
+from . import history_tools
+from . import logs as log_tools
+from . import notify_tools
+from . import reload_tools
+from . import trace_tools
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,6 +56,100 @@ MAX_HISTORY_MESSAGES = 20
 CONVERSATION_EXPIRY_SECONDS = 3600
 # Max number of tracked conversations before cleanup
 MAX_CONVERSATIONS = 100
+# Keep tool payloads small enough for local models after dashboard reads
+MAX_TOOL_RESULT_CHARS = 6000
+
+
+def _delta_text(value: Any) -> str:
+    """Normalize streamed content fragments to a string."""
+    if not value:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        parts = []
+        for item in value:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                parts.append(str(item.get("text") or item.get("content") or ""))
+        return "".join(parts)
+    return str(value)
+
+
+def _serialize_tool_result(result: Any) -> str:
+    """JSON-encode tool results, truncated for local-model context."""
+    if isinstance(result, (dict, list)):
+        text = json.dumps(result, default=str)
+    else:
+        text = str(result)
+    if len(text) <= MAX_TOOL_RESULT_CHARS:
+        return text
+    return text[:MAX_TOOL_RESULT_CHARS] + "...[truncated]"
+
+
+def _humanize_tool_result(name: str, result: Any) -> str:
+    """Turn a silent tool result into a short user-facing reply."""
+    if not isinstance(result, dict):
+        return f"{name}: {result}"
+
+    if err := result.get("error"):
+        return f"{name} failed: {err}"
+
+    if result.get("ok"):
+        bits = [f"{name} succeeded."]
+        for key in (
+            "saved",
+            "result",
+            "reloaded",
+            "activated",
+            "ran",
+            "sent_via",
+            "spoken_via",
+        ):
+            if result.get(key):
+                bits.append(str(result[key]))
+        if msg := result.get("message"):
+            bits.append(str(msg))
+        return " ".join(bits)
+
+    if preview := result.get("preview"):
+        msg = result.get("message") or "Confirm to apply this change."
+        return f"Preview for {name}: {json.dumps(preview, default=str)}. {msg}"
+
+    if name == "list_dashboards" and "dashboards" in result:
+        names = [
+            f"{d.get('title') or d.get('url_path')} ({d.get('url_path')})"
+            for d in result.get("dashboards") or []
+        ]
+        return "Dashboards: " + (", ".join(names) if names else "none")
+
+    if name == "get_dashboard" and "views" in result:
+        views = result.get("views") or []
+        titles = [v.get("title") or v.get("path") or f"#{v.get('index')}" for v in views]
+        return f"Dashboard {result.get('url_path')} views: " + ", ".join(map(str, titles))
+
+    if name == "get_dashboard_view" and result.get("view"):
+        view = result["view"]
+        cards = view.get("cards") or []
+        return (
+            f"View '{view.get('title') or result.get('view_index')}' "
+            f"has {len(cards) if isinstance(cards, list) else 0} cards."
+        )
+
+    if "count" in result:
+        return f"{name}: {result['count']} item(s)."
+
+    return f"{name} completed."
+
+# Maximum number of back-and-forth messages to keep per conversation
+MAX_HISTORY_MESSAGES = 20
+# Expire conversations after 1 hour of inactivity
+CONVERSATION_EXPIRY_SECONDS = 3600
+# Max number of tracked conversations before cleanup
+MAX_CONVERSATIONS = 100
+# Keep tool payloads small enough for local models after dashboard reads
+MAX_TOOL_RESULT_CHARS = 6000
 
 
 async def async_setup_entry(
@@ -258,6 +360,7 @@ class HASSAIBridgeAgent(ConversationEntity):
     ) -> str:
         """Run the LLM call loop, handling tool calls."""
         content = ""
+        last_tool_summaries: list[str] = []
 
         for iteration in range(self._max_function_calls + 1):
             tool_choice = "auto" if iteration < self._max_function_calls else "none"
@@ -266,7 +369,9 @@ class HASSAIBridgeAgent(ConversationEntity):
 
             choice = result.get("choices", [{}])[0]
             message = choice.get("message", {})
-            content = message.get("content", "") or ""
+            round_content = (message.get("content") or "").strip()
+            if round_content:
+                content = round_content
             tool_calls = message.get("tool_calls")
 
             if not tool_calls:
@@ -275,26 +380,30 @@ class HASSAIBridgeAgent(ConversationEntity):
             # Append assistant message with tool_calls to conversation
             messages.append(message)
 
+            last_tool_summaries = []
             # Execute each tool call
             for tc in tool_calls:
                 tc_result = await self._execute_tool_call(
                     tc, functions, exposed_entities
                 )
+                tool_name = tc.get("function", {}).get("name", "tool")
+                last_tool_summaries.append(
+                    _humanize_tool_result(tool_name, tc_result)
+                )
                 messages.append(
                     {
                         "tool_call_id": tc["id"],
                         "role": "tool",
-                        "name": tc["function"]["name"],
-                        "content": (
-                            json.dumps(tc_result)
-                            if isinstance(tc_result, (dict, list))
-                            else str(tc_result)
-                        ),
+                        "name": tool_name,
+                        "content": _serialize_tool_result(tc_result),
                     }
                 )
 
-        if not content:
-            content = "I processed the request but have no additional response."
+        if not content.strip():
+            if last_tool_summaries:
+                content = "\n".join(s for s in last_tool_summaries if s)
+            else:
+                content = "I processed the request but have no additional response."
 
         return content
 
@@ -368,12 +477,14 @@ class HASSAIBridgeAgent(ConversationEntity):
                         continue
 
                     choice = data.get("choices", [{}])[0]
-                    delta = choice.get("delta", {})
+                    delta = choice.get("delta") or {}
+                    msg = choice.get("message") or {}
 
-                    if delta.get("content"):
-                        content += delta["content"]
+                    if text := _delta_text(delta.get("content") or msg.get("content")):
+                        content += text
 
-                    if tc_deltas := delta.get("tool_calls"):
+                    tc_deltas = delta.get("tool_calls") or msg.get("tool_calls")
+                    if tc_deltas:
                         for tc_delta in tc_deltas:
                             idx = tc_delta.get("index", 0)
                             if idx not in tool_calls_acc:
@@ -391,7 +502,7 @@ class HASSAIBridgeAgent(ConversationEntity):
                             if func := tc_delta.get("function"):
                                 if func.get("name"):
                                     tc["function"]["name"] = func["name"]
-                                tc["function"]["arguments"] += func.get("arguments", "")
+                                tc["function"]["arguments"] += func.get("arguments", "") or ""
 
             # Build OpenAI-compatible response
             message: dict[str, Any] = {
@@ -425,8 +536,14 @@ class HASSAIBridgeAgent(ConversationEntity):
         func_name = tool_call["function"]["name"]
 
         try:
-            arguments = json.loads(tool_call["function"]["arguments"])
-        except (json.JSONDecodeError, KeyError) as err:
+            raw_args = tool_call["function"].get("arguments", {})
+            if isinstance(raw_args, str):
+                arguments = json.loads(raw_args) if raw_args.strip() else {}
+            elif isinstance(raw_args, dict):
+                arguments = raw_args
+            else:
+                arguments = {}
+        except (json.JSONDecodeError, KeyError, TypeError) as err:
             _LOGGER.error("Invalid tool call arguments: %s", err)
             return {"error": f"Invalid arguments: {err}"}
 
@@ -440,54 +557,257 @@ class HASSAIBridgeAgent(ConversationEntity):
         func_type = func_def.get("function", {}).get("type")
         native_name = func_def.get("function", {}).get("name")
 
-        if func_type == "native" and native_name == "execute_service":
-            return await self._execute_services(arguments, exposed_entities)
+        try:
+            if func_type == "native" and native_name == "execute_service":
+                return await self._execute_services(arguments, exposed_entities)
 
-        if func_type == "native" and native_name == "list_automations":
-            return automation_tools.list_automations(self.hass)
+            if func_type == "native" and native_name == "list_automations":
+                return automation_tools.list_automations(self.hass)
 
-        if func_type == "native" and native_name == "get_automation":
-            return await automation_tools.get_automation(
-                self.hass,
-                automation_id=arguments.get("automation_id"),
-                entity_id=arguments.get("entity_id"),
-            )
+            if func_type == "native" and native_name == "get_automation":
+                return await automation_tools.get_automation(
+                    self.hass,
+                    automation_id=arguments.get("automation_id"),
+                    entity_id=arguments.get("entity_id"),
+                )
 
-        if func_type == "native" and native_name == "create_automation":
-            return await automation_tools.create_automation(
-                self.hass,
-                alias=arguments.get("alias", ""),
-                triggers=arguments.get("triggers") or arguments.get("trigger"),
-                actions=arguments.get("actions") or arguments.get("action"),
-                conditions=arguments.get("conditions", arguments.get("condition")),
-                description=arguments.get("description"),
-                mode=arguments.get("mode"),
-                automation_id=arguments.get("automation_id"),
-                confirm=bool(arguments.get("confirm", False)),
-            )
+            if func_type == "native" and native_name == "create_automation":
+                return await automation_tools.create_automation(
+                    self.hass,
+                    alias=arguments.get("alias", ""),
+                    triggers=arguments.get("triggers") or arguments.get("trigger"),
+                    actions=arguments.get("actions") or arguments.get("action"),
+                    conditions=arguments.get("conditions", arguments.get("condition")),
+                    description=arguments.get("description"),
+                    mode=arguments.get("mode"),
+                    automation_id=arguments.get("automation_id"),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
 
-        if func_type == "native" and native_name == "update_automation":
-            return await automation_tools.update_automation(
-                self.hass,
-                automation_id=arguments.get("automation_id", ""),
-                updates=arguments.get("updates") or {},
-                confirm=bool(arguments.get("confirm", False)),
-            )
+            if func_type == "native" and native_name == "update_automation":
+                return await automation_tools.update_automation(
+                    self.hass,
+                    automation_id=arguments.get("automation_id", ""),
+                    updates=arguments.get("updates") or {},
+                    confirm=bool(arguments.get("confirm", False)),
+                )
 
-        if func_type == "native" and native_name == "delete_automation":
-            return await automation_tools.delete_automation(
-                self.hass,
-                automation_id=arguments.get("automation_id", ""),
-                confirm=bool(arguments.get("confirm", False)),
-            )
+            if func_type == "native" and native_name == "delete_automation":
+                return await automation_tools.delete_automation(
+                    self.hass,
+                    automation_id=arguments.get("automation_id", ""),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
 
-        if func_type == "native" and native_name == "toggle_automation":
-            return await automation_tools.toggle_automation(
-                self.hass,
-                entity_id=arguments.get("entity_id"),
-                automation_id=arguments.get("automation_id"),
-                enabled=arguments.get("enabled"),
-            )
+            if func_type == "native" and native_name == "toggle_automation":
+                return await automation_tools.toggle_automation(
+                    self.hass,
+                    entity_id=arguments.get("entity_id"),
+                    automation_id=arguments.get("automation_id"),
+                    enabled=arguments.get("enabled"),
+                )
+
+            if func_type == "native" and native_name == "get_ha_logs":
+                return log_tools.get_ha_system_logs(
+                    self.hass,
+                    level=arguments.get("level"),
+                    search=arguments.get("search"),
+                    limit=arguments.get("limit", 30),
+                )
+
+            if func_type == "native" and native_name == "get_bridge_logs":
+                return await log_tools.get_bridge_logs(
+                    self.hass,
+                    base_url=self._base_url,
+                    api_key=self._api_key,
+                    level=arguments.get("level"),
+                    search=arguments.get("search"),
+                    limit=arguments.get("limit", 50),
+                )
+
+            if func_type == "native" and native_name == "get_history":
+                return await history_tools.get_history(
+                    self.hass,
+                    entity_ids=arguments.get("entity_ids") or arguments.get("entity_id"),
+                    start=arguments.get("start"),
+                    end=arguments.get("end"),
+                    limit_per_entity=arguments.get("limit_per_entity", 50),
+                    significant_changes_only=bool(
+                        arguments.get("significant_changes_only", True)
+                    ),
+                )
+
+            if func_type == "native" and native_name == "get_statistics":
+                return await history_tools.get_statistics(
+                    self.hass,
+                    entity_ids=arguments.get("entity_ids") or arguments.get("entity_id"),
+                    start=arguments.get("start"),
+                    end=arguments.get("end"),
+                    period=arguments.get("period", "hour"),
+                    types=arguments.get("types"),
+                )
+
+            if func_type == "native" and native_name == "list_scenes":
+                return control_tools.list_scenes(self.hass)
+
+            if func_type == "native" and native_name == "activate_scene":
+                return await control_tools.activate_scene(
+                    self.hass, entity_id=arguments.get("entity_id", "")
+                )
+
+            if func_type == "native" and native_name == "list_scripts":
+                return control_tools.list_scripts(self.hass)
+
+            if func_type == "native" and native_name == "run_script":
+                return await control_tools.run_script(
+                    self.hass,
+                    entity_id=arguments.get("entity_id"),
+                    script_id=arguments.get("script_id"),
+                    variables=arguments.get("variables"),
+                )
+
+            if func_type == "native" and native_name == "list_helpers":
+                return control_tools.list_helpers(
+                    self.hass, domain=arguments.get("domain")
+                )
+
+            if func_type == "native" and native_name == "set_helper":
+                return await control_tools.set_helper(
+                    self.hass,
+                    entity_id=arguments.get("entity_id", ""),
+                    value=arguments.get("value"),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
+
+            if func_type == "native" and native_name == "list_areas":
+                return area_tools.list_areas(self.hass)
+
+            if func_type == "native" and native_name == "get_area_entities":
+                return area_tools.get_area_entities(
+                    self.hass,
+                    area=arguments.get("area") or arguments.get("area_id") or arguments.get("name"),
+                    domain=arguments.get("domain"),
+                    include_unavailable=bool(arguments.get("include_unavailable", True)),
+                )
+
+            if func_type == "native" and native_name == "list_traces":
+                return await trace_tools.list_traces(
+                    self.hass,
+                    domain=arguments.get("domain", "automation"),
+                    item_id=arguments.get("item_id"),
+                    entity_id=arguments.get("entity_id"),
+                    limit=arguments.get("limit", 20),
+                )
+
+            if func_type == "native" and native_name == "get_trace":
+                return await trace_tools.get_trace(
+                    self.hass,
+                    run_id=arguments.get("run_id", ""),
+                    domain=arguments.get("domain", "automation"),
+                    item_id=arguments.get("item_id"),
+                    entity_id=arguments.get("entity_id"),
+                )
+
+            if func_type == "native" and native_name == "reload_config":
+                return await reload_tools.reload_config(
+                    self.hass,
+                    target=arguments.get("target", ""),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
+
+            if func_type == "native" and native_name == "list_notify_services":
+                return notify_tools.list_notify_services(self.hass)
+
+            if func_type == "native" and native_name == "send_notification":
+                return await notify_tools.send_notification(
+                    self.hass,
+                    message=arguments.get("message", ""),
+                    title=arguments.get("title"),
+                    target=arguments.get("target"),
+                    data=arguments.get("data"),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
+
+            if func_type == "native" and native_name == "list_calendars":
+                return notify_tools.list_calendars(self.hass)
+
+            if func_type == "native" and native_name == "get_calendar_events":
+                return await notify_tools.get_calendar_events(
+                    self.hass,
+                    entity_id=arguments.get("entity_id"),
+                    start=arguments.get("start"),
+                    end=arguments.get("end"),
+                    duration_hours=arguments.get("duration_hours"),
+                )
+
+            if func_type == "native" and native_name == "list_tts_engines":
+                return notify_tools.list_tts_engines(self.hass)
+
+            if func_type == "native" and native_name == "speak_tts":
+                return await notify_tools.speak_tts(
+                    self.hass,
+                    message=arguments.get("message", ""),
+                    entity_id=arguments.get("entity_id"),
+                    media_player_entity_id=arguments.get("media_player_entity_id"),
+                    cache=bool(arguments.get("cache", True)),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
+
+            if func_type == "native" and native_name == "list_dashboards":
+                return await dashboard_tools.list_dashboards(self.hass)
+
+            if func_type == "native" and native_name == "get_dashboard":
+                return await dashboard_tools.get_dashboard(
+                    self.hass,
+                    url_path=arguments.get("url_path"),
+                    include_cards=bool(arguments.get("include_cards", False)),
+                )
+
+            if func_type == "native" and native_name == "get_dashboard_view":
+                return await dashboard_tools.get_dashboard_view(
+                    self.hass,
+                    url_path=arguments.get("url_path"),
+                    view_index=arguments.get("view_index"),
+                    view_path=arguments.get("view_path"),
+                    view_title=arguments.get("view_title"),
+                    include_full_cards=bool(arguments.get("include_full_cards", True)),
+                )
+
+            if func_type == "native" and native_name == "update_dashboard":
+                return await dashboard_tools.update_dashboard(
+                    self.hass,
+                    url_path=arguments.get("url_path"),
+                    config=arguments.get("config"),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
+
+            if func_type == "native" and native_name == "update_dashboard_view":
+                return await dashboard_tools.update_dashboard_view(
+                    self.hass,
+                    url_path=arguments.get("url_path"),
+                    action=arguments.get("action", "update"),
+                    view_index=arguments.get("view_index"),
+                    view_path=arguments.get("view_path"),
+                    view_title=arguments.get("view_title"),
+                    view=arguments.get("view"),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
+
+            if func_type == "native" and native_name == "update_dashboard_card":
+                return await dashboard_tools.update_dashboard_card(
+                    self.hass,
+                    url_path=arguments.get("url_path"),
+                    action=arguments.get("action", "add"),
+                    view_index=arguments.get("view_index"),
+                    view_path=arguments.get("view_path"),
+                    view_title=arguments.get("view_title"),
+                    card_index=arguments.get("card_index"),
+                    card=arguments.get("card"),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
+        except Exception as err:
+            _LOGGER.exception("Error executing tool %s", func_name)
+            return {"error": f"Tool {func_name} failed: {err}"}
 
         return {"error": f"Unsupported function: {func_name}"}
 
