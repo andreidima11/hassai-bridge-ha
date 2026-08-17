@@ -56,6 +56,100 @@ MAX_HISTORY_MESSAGES = 20
 CONVERSATION_EXPIRY_SECONDS = 3600
 # Max number of tracked conversations before cleanup
 MAX_CONVERSATIONS = 100
+# Keep tool payloads small enough for local models after dashboard reads
+MAX_TOOL_RESULT_CHARS = 6000
+
+
+def _delta_text(value: Any) -> str:
+    """Normalize streamed content fragments to a string."""
+    if not value:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        parts = []
+        for item in value:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                parts.append(str(item.get("text") or item.get("content") or ""))
+        return "".join(parts)
+    return str(value)
+
+
+def _serialize_tool_result(result: Any) -> str:
+    """JSON-encode tool results, truncated for local-model context."""
+    if isinstance(result, (dict, list)):
+        text = json.dumps(result, default=str)
+    else:
+        text = str(result)
+    if len(text) <= MAX_TOOL_RESULT_CHARS:
+        return text
+    return text[:MAX_TOOL_RESULT_CHARS] + "...[truncated]"
+
+
+def _humanize_tool_result(name: str, result: Any) -> str:
+    """Turn a silent tool result into a short user-facing reply."""
+    if not isinstance(result, dict):
+        return f"{name}: {result}"
+
+    if err := result.get("error"):
+        return f"{name} failed: {err}"
+
+    if result.get("ok"):
+        bits = [f"{name} succeeded."]
+        for key in (
+            "saved",
+            "result",
+            "reloaded",
+            "activated",
+            "ran",
+            "sent_via",
+            "spoken_via",
+        ):
+            if result.get(key):
+                bits.append(str(result[key]))
+        if msg := result.get("message"):
+            bits.append(str(msg))
+        return " ".join(bits)
+
+    if preview := result.get("preview"):
+        msg = result.get("message") or "Confirm to apply this change."
+        return f"Preview for {name}: {json.dumps(preview, default=str)}. {msg}"
+
+    if name == "list_dashboards" and "dashboards" in result:
+        names = [
+            f"{d.get('title') or d.get('url_path')} ({d.get('url_path')})"
+            for d in result.get("dashboards") or []
+        ]
+        return "Dashboards: " + (", ".join(names) if names else "none")
+
+    if name == "get_dashboard" and "views" in result:
+        views = result.get("views") or []
+        titles = [v.get("title") or v.get("path") or f"#{v.get('index')}" for v in views]
+        return f"Dashboard {result.get('url_path')} views: " + ", ".join(map(str, titles))
+
+    if name == "get_dashboard_view" and result.get("view"):
+        view = result["view"]
+        cards = view.get("cards") or []
+        return (
+            f"View '{view.get('title') or result.get('view_index')}' "
+            f"has {len(cards) if isinstance(cards, list) else 0} cards."
+        )
+
+    if "count" in result:
+        return f"{name}: {result['count']} item(s)."
+
+    return f"{name} completed."
+
+# Maximum number of back-and-forth messages to keep per conversation
+MAX_HISTORY_MESSAGES = 20
+# Expire conversations after 1 hour of inactivity
+CONVERSATION_EXPIRY_SECONDS = 3600
+# Max number of tracked conversations before cleanup
+MAX_CONVERSATIONS = 100
+# Keep tool payloads small enough for local models after dashboard reads
+MAX_TOOL_RESULT_CHARS = 6000
 
 
 async def async_setup_entry(
@@ -266,6 +360,7 @@ class HASSAIBridgeAgent(ConversationEntity):
     ) -> str:
         """Run the LLM call loop, handling tool calls."""
         content = ""
+        last_tool_summaries: list[str] = []
 
         for iteration in range(self._max_function_calls + 1):
             tool_choice = "auto" if iteration < self._max_function_calls else "none"
@@ -274,7 +369,9 @@ class HASSAIBridgeAgent(ConversationEntity):
 
             choice = result.get("choices", [{}])[0]
             message = choice.get("message", {})
-            content = message.get("content", "") or ""
+            round_content = (message.get("content") or "").strip()
+            if round_content:
+                content = round_content
             tool_calls = message.get("tool_calls")
 
             if not tool_calls:
@@ -283,26 +380,30 @@ class HASSAIBridgeAgent(ConversationEntity):
             # Append assistant message with tool_calls to conversation
             messages.append(message)
 
+            last_tool_summaries = []
             # Execute each tool call
             for tc in tool_calls:
                 tc_result = await self._execute_tool_call(
                     tc, functions, exposed_entities
                 )
+                tool_name = tc.get("function", {}).get("name", "tool")
+                last_tool_summaries.append(
+                    _humanize_tool_result(tool_name, tc_result)
+                )
                 messages.append(
                     {
                         "tool_call_id": tc["id"],
                         "role": "tool",
-                        "name": tc["function"]["name"],
-                        "content": (
-                            json.dumps(tc_result, default=str)
-                            if isinstance(tc_result, (dict, list))
-                            else str(tc_result)
-                        ),
+                        "name": tool_name,
+                        "content": _serialize_tool_result(tc_result),
                     }
                 )
 
-        if not content:
-            content = "I processed the request but have no additional response."
+        if not content.strip():
+            if last_tool_summaries:
+                content = "\n".join(s for s in last_tool_summaries if s)
+            else:
+                content = "I processed the request but have no additional response."
 
         return content
 
@@ -376,12 +477,14 @@ class HASSAIBridgeAgent(ConversationEntity):
                         continue
 
                     choice = data.get("choices", [{}])[0]
-                    delta = choice.get("delta", {})
+                    delta = choice.get("delta") or {}
+                    msg = choice.get("message") or {}
 
-                    if delta.get("content"):
-                        content += delta["content"]
+                    if text := _delta_text(delta.get("content") or msg.get("content")):
+                        content += text
 
-                    if tc_deltas := delta.get("tool_calls"):
+                    tc_deltas = delta.get("tool_calls") or msg.get("tool_calls")
+                    if tc_deltas:
                         for tc_delta in tc_deltas:
                             idx = tc_delta.get("index", 0)
                             if idx not in tool_calls_acc:
@@ -399,7 +502,7 @@ class HASSAIBridgeAgent(ConversationEntity):
                             if func := tc_delta.get("function"):
                                 if func.get("name"):
                                     tc["function"]["name"] = func["name"]
-                                tc["function"]["arguments"] += func.get("arguments", "")
+                                tc["function"]["arguments"] += func.get("arguments", "") or ""
 
             # Build OpenAI-compatible response
             message: dict[str, Any] = {

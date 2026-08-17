@@ -74,6 +74,7 @@ Dashboards (Lovelace):
 - update_dashboard_view / update_dashboard_card / update_dashboard to modify storage-mode dashboards.
 - YAML-mode dashboards are read-only. Always preview first; apply only with confirm=true.
 - Prefer small card/view edits over rewriting an entire dashboard.
+- After dashboard tools, always reply with a short confirmation of what you inspected or changed. Never end with an empty message.
 """
 
 DEFAULT_CONF_FUNCTIONS = [
