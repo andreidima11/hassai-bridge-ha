@@ -16,6 +16,7 @@ Custom Home Assistant integration that connects to a [HASSAI Bridge](https://git
 - **Automation traces** — Inspect why an automation ran or did not run
 - **Selective reload** — Reload automation/script/scene/template/helpers/core (confirm required)
 - **Notifications / calendar / TTS** — Send notifies, read calendars, speak on media players
+- **Dashboards** — Inspect and edit Lovelace dashboards/views/cards (storage mode, confirm required)
 - **Memory & Search** — The HASSAI Bridge server handles long-term memory, web search, and context augmentation
 - **Jinja2 Prompts** — System prompt supports Jinja2 templates with exposed entity data
 - **Configurable** — Model, temperature, max tokens, and function specs are all configurable via the UI

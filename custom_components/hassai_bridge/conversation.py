@@ -41,6 +41,7 @@ from .const import (
 from . import area_tools
 from . import automations as automation_tools
 from . import control_tools
+from . import dashboard_tools
 from . import history_tools
 from . import logs as log_tools
 from . import notify_tools
@@ -646,6 +647,59 @@ class HASSAIBridgeAgent(ConversationEntity):
                     entity_id=arguments.get("entity_id"),
                     media_player_entity_id=arguments.get("media_player_entity_id"),
                     cache=bool(arguments.get("cache", True)),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
+
+            if func_type == "native" and native_name == "list_dashboards":
+                return await dashboard_tools.list_dashboards(self.hass)
+
+            if func_type == "native" and native_name == "get_dashboard":
+                return await dashboard_tools.get_dashboard(
+                    self.hass,
+                    url_path=arguments.get("url_path"),
+                    include_cards=bool(arguments.get("include_cards", False)),
+                )
+
+            if func_type == "native" and native_name == "get_dashboard_view":
+                return await dashboard_tools.get_dashboard_view(
+                    self.hass,
+                    url_path=arguments.get("url_path"),
+                    view_index=arguments.get("view_index"),
+                    view_path=arguments.get("view_path"),
+                    view_title=arguments.get("view_title"),
+                    include_full_cards=bool(arguments.get("include_full_cards", True)),
+                )
+
+            if func_type == "native" and native_name == "update_dashboard":
+                return await dashboard_tools.update_dashboard(
+                    self.hass,
+                    url_path=arguments.get("url_path"),
+                    config=arguments.get("config"),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
+
+            if func_type == "native" and native_name == "update_dashboard_view":
+                return await dashboard_tools.update_dashboard_view(
+                    self.hass,
+                    url_path=arguments.get("url_path"),
+                    action=arguments.get("action", "update"),
+                    view_index=arguments.get("view_index"),
+                    view_path=arguments.get("view_path"),
+                    view_title=arguments.get("view_title"),
+                    view=arguments.get("view"),
+                    confirm=bool(arguments.get("confirm", False)),
+                )
+
+            if func_type == "native" and native_name == "update_dashboard_card":
+                return await dashboard_tools.update_dashboard_card(
+                    self.hass,
+                    url_path=arguments.get("url_path"),
+                    action=arguments.get("action", "add"),
+                    view_index=arguments.get("view_index"),
+                    view_path=arguments.get("view_path"),
+                    view_title=arguments.get("view_title"),
+                    card_index=arguments.get("card_index"),
+                    card=arguments.get("card"),
                     confirm=bool(arguments.get("confirm", False)),
                 )
         except Exception as err:

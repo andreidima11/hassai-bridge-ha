@@ -68,6 +68,12 @@ Notifications & calendar:
 - list_notify_services / send_notification for phone/HA notifications (confirm=true to send).
 - list_calendars / get_calendar_events for schedule questions ("what's tomorrow?").
 - list_tts_engines / speak_tts to announce on a media_player (confirm=true).
+
+Dashboards (Lovelace):
+- list_dashboards / get_dashboard / get_dashboard_view to inspect UI pages.
+- update_dashboard_view / update_dashboard_card / update_dashboard to modify storage-mode dashboards.
+- YAML-mode dashboards are read-only. Always preview first; apply only with confirm=true.
+- Prefer small card/view edits over rewriting an entire dashboard.
 """
 
 DEFAULT_CONF_FUNCTIONS = [
@@ -697,5 +703,137 @@ DEFAULT_CONF_FUNCTIONS = [
             },
         },
         "function": {"type": "native", "name": "speak_tts"},
+    },
+    {
+        "spec": {
+            "name": "list_dashboards",
+            "description": "List Home Assistant Lovelace dashboards (url_path, title, mode, editable).",
+            "parameters": {"type": "object", "properties": {}},
+        },
+        "function": {"type": "native", "name": "list_dashboards"},
+    },
+    {
+        "spec": {
+            "name": "get_dashboard",
+            "description": "Get a dashboard summary (views/pages). Use include_cards=true for card briefs.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url_path": {
+                        "type": "string",
+                        "description": "Dashboard url_path, or 'default'/'lovelace' for Overview.",
+                    },
+                    "include_cards": {
+                        "type": "boolean",
+                        "description": "Include brief card lists per view (default false).",
+                    },
+                },
+            },
+        },
+        "function": {"type": "native", "name": "get_dashboard"},
+    },
+    {
+        "spec": {
+            "name": "get_dashboard_view",
+            "description": "Get one dashboard view/page and its cards by index, path, or title.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url_path": {"type": "string"},
+                    "view_index": {"type": "integer"},
+                    "view_path": {"type": "string"},
+                    "view_title": {"type": "string"},
+                    "include_full_cards": {
+                        "type": "boolean",
+                        "description": "Return full card JSON (default true).",
+                    },
+                },
+            },
+        },
+        "function": {"type": "native", "name": "get_dashboard_view"},
+    },
+    {
+        "spec": {
+            "name": "update_dashboard",
+            "description": (
+                "Replace an entire storage-mode dashboard config. Dangerous; prefer view/card tools. "
+                "Preview with confirm=false; save with confirm=true."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url_path": {"type": "string"},
+                    "config": {
+                        "type": "object",
+                        "description": "Full Lovelace config object including views[].",
+                    },
+                    "confirm": {"type": "boolean"},
+                },
+                "required": ["config"],
+            },
+        },
+        "function": {"type": "native", "name": "update_dashboard"},
+    },
+    {
+        "spec": {
+            "name": "update_dashboard_view",
+            "description": (
+                "Add, update, or delete a dashboard view/page (storage mode only). "
+                "Preview with confirm=false; apply with confirm=true."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url_path": {"type": "string"},
+                    "action": {
+                        "type": "string",
+                        "description": "add | update | delete",
+                    },
+                    "view_index": {"type": "integer"},
+                    "view_path": {"type": "string"},
+                    "view_title": {"type": "string"},
+                    "view": {
+                        "type": "object",
+                        "description": "View object (title/path/icon/cards) for add/update.",
+                    },
+                    "confirm": {"type": "boolean"},
+                },
+                "required": ["action"],
+            },
+        },
+        "function": {"type": "native", "name": "update_dashboard_view"},
+    },
+    {
+        "spec": {
+            "name": "update_dashboard_card",
+            "description": (
+                "Add, update, or delete a card on a dashboard view (storage mode only). "
+                "Preview with confirm=false; apply with confirm=true."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url_path": {"type": "string"},
+                    "action": {
+                        "type": "string",
+                        "description": "add | update | delete",
+                    },
+                    "view_index": {"type": "integer"},
+                    "view_path": {"type": "string"},
+                    "view_title": {"type": "string"},
+                    "card_index": {
+                        "type": "integer",
+                        "description": "Required for update/delete.",
+                    },
+                    "card": {
+                        "type": "object",
+                        "description": "Card JSON with at least 'type' for add/update.",
+                    },
+                    "confirm": {"type": "boolean"},
+                },
+                "required": ["action"],
+            },
+        },
+        "function": {"type": "native", "name": "update_dashboard_card"},
     },
 ]
