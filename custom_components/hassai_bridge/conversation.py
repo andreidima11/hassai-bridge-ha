@@ -367,8 +367,9 @@ class HASSAIBridgeAgent(ConversationEntity):
 
             result = await self._call_api(messages, tools, tool_choice)
 
-            choice = result.get("choices", [{}])[0]
-            message = choice.get("message", {})
+            choices = result.get("choices") or [{}]
+            choice = choices[0] if isinstance(choices[0], dict) else {}
+            message = choice.get("message") or {}
             round_content = (message.get("content") or "").strip()
             if round_content:
                 content = round_content
@@ -436,6 +437,7 @@ class HASSAIBridgeAgent(ConversationEntity):
 
         try:
             content = ""
+            activity_text = ""
             tool_calls_acc: dict[int, dict[str, Any]] = {}
 
             async with client.stream(
@@ -475,8 +477,19 @@ class HASSAIBridgeAgent(ConversationEntity):
                         data = json.loads(data_str)
                     except json.JSONDecodeError:
                         continue
-
-                    choice = data.get("choices", [{}])[0]
+                    if not isinstance(data, dict):
+                        continue
+                    # HASSAI activity events have no choices. Older bridges also
+                    # forwarded usage-only chunks with `choices: []`.
+                    if data.get("hassai") == "activity" and data.get("name") == "assistant":
+                        detail = data.get("detail")
+                        if isinstance(detail, str) and detail.strip():
+                            activity_text = detail
+                        continue
+                    choices = data.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    choice = choices[0] if isinstance(choices[0], dict) else {}
                     delta = choice.get("delta") or {}
                     msg = choice.get("message") or {}
 
@@ -504,7 +517,10 @@ class HASSAIBridgeAgent(ConversationEntity):
                                     tc["function"]["name"] = func["name"]
                                 tc["function"]["arguments"] += func.get("arguments", "") or ""
 
-            # Build OpenAI-compatible response
+            # Build OpenAI-compatible response. Older bridges streamed the
+            # visible reply only as HASSAI activity events.
+            if not content and activity_text and not tool_calls_acc:
+                content = activity_text
             message: dict[str, Any] = {
                 "role": "assistant",
                 "content": content or None,
