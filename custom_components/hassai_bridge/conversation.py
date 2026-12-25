@@ -264,8 +264,9 @@ class HASSAIBridgeAgent(ConversationEntity):
 
             result = await self._call_api(messages, tools, tool_choice)
 
-            choice = result.get("choices", [{}])[0]
-            message = choice.get("message", {})
+            choices = result.get("choices") or [{}]
+            choice = choices[0] if isinstance(choices[0], dict) else {}
+            message = choice.get("message") or {}
             content = message.get("content", "") or ""
             tool_calls = message.get("tool_calls")
 
@@ -366,9 +367,15 @@ class HASSAIBridgeAgent(ConversationEntity):
                         data = json.loads(data_str)
                     except json.JSONDecodeError:
                         continue
-
-                    choice = data.get("choices", [{}])[0]
-                    delta = choice.get("delta", {})
+                    if not isinstance(data, dict):
+                        continue
+                    # HASSAI activity events carry no choices; usage-only chunks
+                    # have `choices: []`. Neither has a delta to accumulate.
+                    choices = data.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    choice = choices[0] if isinstance(choices[0], dict) else {}
+                    delta = choice.get("delta") or {}
 
                     if delta.get("content"):
                         content += delta["content"]
